@@ -10,6 +10,8 @@ export interface ParsedStats {
   maxHr?: number
   kcal?: number
   avgPower?: number
+  /** km/h, usata solo per ricavare la distanza se manca */
+  avgSpeed?: number
   te?: number
   /** tempo trovato senza etichetta (meno affidabile) */
   durationGuess?: number
@@ -33,13 +35,18 @@ const num = (s: string) => {
 // Etichette (senza accenti: il testo viene normalizzato)
 const L = {
   moving: /(tempo in movimento|moving time|bewegungszeit|temps de deplacement|temps en mouvement)/,
-  totalTime: /(tempo totale|tempo trascorso|total time|elapsed time|gesamtzeit|verstrichene zeit|zeit|temps total|temps ecoule|duree|durata|^tempo\b|\btime\b|\bdauer\b)/,
+  totalTime:
+    /(tempo totale|tempo trascorso|total time|elapsed time|gesamtzeit|verstrichene zeit|zeit|temps total|temps ecoule|duree|durata|^tempo\b|\btime\b|\bdauer\b)/,
   distance: /(distanza|distance|distanz|strecke)/,
   elev: /(dislivello|ascesa|guadagno di quota|elevation gain|elev gain|total ascent|hohenmeter|aufstieg|anstieg|denivele|montee|positive)/,
-  avgHr: /((frequenza cardiaca|fc|freq\.? card\.?|heart rate|hr|herzfrequenz|frequence cardiaque|fc) ?(media|avg|average|moy|moyenne|durchschn)|(media|avg\.?|average|durchschn\.?|moyenne|ø|0) ?(frequenza cardiaca|heart rate|hr|herzfrequenz|hf|frequence cardiaque|fc))/,
-  maxHr: /((frequenza cardiaca|heart rate|hr|herzfrequenz|frequence cardiaque|fc) ?(max|massima|maximum|maximale)|(max\.?|maximum|maximale) ?(frequenza cardiaca|heart rate|hr|herzfrequenz|frequence cardiaque|fc))/,
+  avgHr:
+    /((frequenza cardiaca|fc|freq\.? card\.?|heart rate|hr|herzfrequenz|frequence cardiaque|fc) ?(media|avg|average|moy|moyenne|durchschn)|(media|avg\.?|average|durchschn\.?|moyenne|ø|0) ?(frequenza cardiaca|heart rate|hr|herzfrequenz|hf|frequence cardiaque|fc))/,
+  maxHr:
+    /((frequenza cardiaca|heart rate|hr|herzfrequenz|frequence cardiaque|fc) ?(max|massima|maximum|maximale)|(max\.?|maximum|maximale) ?(frequenza cardiaca|heart rate|hr|herzfrequenz|frequence cardiaque|fc))/,
   kcal: /(calorie|calories|kalorien|energie|kcal)/,
-  power: /((potenza|power|leistung|puissance) ?(media|avg|average|moyenne|durchschn)|(avg\.?|average|durchschn\.?|ø) ?(power|leistung))/,
+  speed: /(velocita media|average speed|avg speed|durchschn\.? ?geschwindigkeit|o ?geschwindigkeit|vitesse moyenne|vitesse moy)/,
+  power:
+    /((potenza|power|leistung|puissance) ?(media|avg|average|moyenne|durchschn)|(avg\.?|average|durchschn\.?|ø) ?(power|leistung))/,
   te: /(aerobic|aerobico|aerob|aerobie)/,
   zone: /\b(zona|zone|z)\s*([1-5]|b|s)\b/,
 }
@@ -54,11 +61,7 @@ const SPORTS: [RegExp, ParsedStats['sport']][] = [
   [/(corsa|running|\brun\b|laufen|lauf|course a pied|footing)/, 'run'],
 ]
 
-const norm = (s: string) =>
-  s
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
+const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
 
 /** Cerca un valore vicino all'etichetta: stessa riga (dopo l'etichetta), poi riga sopra e riga sotto. */
 // numero con eventuale separatore delle migliaia (spazio, apostrofo, punto, virgola)
@@ -78,7 +81,10 @@ function near(lines: string[], i: number, after: string, re: RegExp): RegExpMatc
 }
 
 export function parseStats(text: string): ParsedStats {
-  const raw = text.split(/\n/).map((l) => l.trim()).filter(Boolean)
+  const raw = text
+    .split(/\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
   const lines = raw.map(norm)
   const out: ParsedStats = {}
 
@@ -107,7 +113,18 @@ export function parseStats(text: string): ParsedStats {
       if (m) {
         const v = num(m[1]) * (m[2] === 'mi' ? 1.609344 : 1)
         if (v > 0) out.distanceKm = Math.round(v * 100) / 100
+      } else {
+        // numero grande con l'unità piccola illeggibile ("21.80 «x"): riga quasi solo numero, senza altre unità
+        const m2 = near(lines, i, after(L.distance), /^\s*(\d{1,3}[.,]\d{1,2})(?:\s+[^\d\s]{1,3})?\s*$/)
+        if (m2) {
+          const v = num(m2[1])
+          if (v > 0 && v < 1000) out.distanceKm = Math.round(v * 100) / 100
+        }
       }
+    }
+    if (out.avgSpeed === undefined && L.speed.test(l)) {
+      const m = near(lines, i, after(L.speed), /(\d{1,3}(?:[.,]\d)?)\s*km\/h/)
+      if (m) out.avgSpeed = num(m[1])
     }
     if (out.elevGain === undefined && L.elev.test(l)) {
       const m = near(lines, i, after(L.elev), new RegExp(BIG + String.raw`\s*m\b`))
@@ -122,7 +139,8 @@ export function parseStats(text: string): ParsedStats {
     }
     if (out.kcal === undefined && L.kcal.test(l) && !/kcal\/h/.test(l)) {
       const a = after(L.kcal)
-      const m = a.match(new RegExp(BIG)) ?? near(lines, i, '', new RegExp(String.raw`^\s*` + BIG + String.raw`\s*(kcal|cal)?\s*$`))
+      const m =
+        a.match(new RegExp(BIG)) ?? near(lines, i, '', new RegExp(String.raw`^\s*` + BIG + String.raw`\s*(kcal|cal)?\s*$`))
       if (m) {
         const v = Math.round(num(m[1]))
         if (v > 0 && v < 20000) out.kcal = v
@@ -207,6 +225,10 @@ export function mergeStats(list: ParsedStats[]): ParsedStats {
   if (out.durationSec === undefined) {
     const g = list.map((s) => s.durationGuess).filter((x): x is number => !!x)
     if (g.length) out.durationSec = Math.max(...g)
+  }
+  // distanza illeggibile: velocità media × tempo
+  if (out.distanceKm === undefined && out.avgSpeed && out.durationSec) {
+    out.distanceKm = Math.round((out.avgSpeed * out.durationSec) / 360) / 10
   }
   return out
 }
